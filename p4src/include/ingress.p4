@@ -61,6 +61,7 @@ control MyIngress(inout headers hdr,
     apply {
         meta.flow_matched = false;
         if (hdr.ipv4.isValid()) {
+            meta.ingress_timestamp = standard_metadata.ingress_global_timestamp;
 #if INT_NODE_TYPE == INT_SOURCE_NODE
             flow_id_table.apply();
             // 为命中流表的 TCP/UDP 报文添加 INT 头，并保存减 TTL 前的值
@@ -81,9 +82,10 @@ control MyIngress(inout headers hdr,
         }
 
 #if INT_NODE_TYPE == INT_SINK_NODE
-        // 保留流匹配结果和索引，供克隆副本执行 egress
+        // 克隆保留流索引、原报文的入向时间戳和转发后的 TTL
         if (standard_metadata.instance_type == 0 && hdr.int_header.isValid()) {
-            clone_preserving_field_list(CloneType.I2E, 105, INT_FLOW_CLONE_FIELDS);
+            meta.forwarded_ttl = hdr.ipv4.ttl;
+            clone_preserving_field_list(CloneType.I2E, 105, INT_CLONE_FIELDS);
         }
 #endif
     }

@@ -73,7 +73,7 @@ if delta >= time_th[flow_num] && count < get_max_cnt(flow_num):
     last_ts[flow_num] = ingress_global_timestamp
 ```
 
-Source 在添加 INT 头时将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 从正常转发的报文中剥离 INT 信息，恢复 EtherType `0x0800` 和 IPv4 长度，并将截断至 INT 元数据末尾的副本通过 CPU 端口上送。副本沿用原报文的流索引，只有正常转发的报文会更新 `last_ts`。
+Source 在添加 INT 头时将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 在 ingress 克隆报文，将原报文的流索引、入向时间戳和转发后的 TTL 传给副本。末跳插入判定在副本的 egress 中执行一次，成功插入才更新 `last_ts`，副本随后截断到元数据栈末尾并通过 CPU 端口上送。原报文剥离 INT 信息后恢复 EtherType `0x0800` 和 IPv4 长度，再正常转发。
 
 ## 环境依赖
 
@@ -119,7 +119,7 @@ sudo bash tests/run_p4net.sh
 
 测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑，从 `h1` 交错发送两条已配置 UDP 流和一条未配置流。测试检查各流的首包插入、阈值内跳过、超阈值恢复和单包条目上限，并验证满 255 条时 Sink 能完整上送元数据和交付原始 UDP 载荷。
 
-同一地址对的 TCP 回显测试检查阈值内外的遥测插入、Sink 剥离前后的 TCP 段内容，以及 TCP/UDP 寄存器的独立性。测试也检查双向 ICMP 连通。
+同一地址对的 TCP 回显测试检查阈值内外的遥测插入、Sink 剥离前后的 TCP 段内容，以及 TCP/UDP 寄存器的独立性。测试还核对副本中的末跳编号和采样次数，并检查双向 ICMP 连通。
 
 ### 交互式启动整张网络
 

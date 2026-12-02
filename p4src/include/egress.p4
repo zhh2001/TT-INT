@@ -16,7 +16,7 @@ control MyEgress(inout headers hdr,
                  inout standard_metadata_t standard_metadata) {
     // 时间阈值驱动的遥测插入逻辑
     action add_int_metadata(switchId_t swid) {
-        timestamp_t now    = standard_metadata.ingress_global_timestamp;
+        timestamp_t now    = meta.ingress_timestamp;
         timestamp_t last   = get_last_ts(meta.flow_num);
         timestamp_t thld   = get_time_th(meta.flow_num);
         timestamp_t delta  = now - last;
@@ -36,10 +36,7 @@ control MyEgress(inout headers hdr,
 
                 hdr.ipv4.totalLen = hdr.ipv4.totalLen + METADATA_LENGTH_INT;
 
-                // 仅对正常转发的数据包更新时间戳，避免克隆数据包重复触发
-                if (standard_metadata.instance_type == 0) {
-                    set_last_ts(meta.flow_num, now);
-                }
+                set_last_ts(meta.flow_num, now);
             }
         }
     }
@@ -53,31 +50,37 @@ control MyEgress(inout headers hdr,
     }
 
     apply {
-        if (hdr.int_header.isValid() && meta.flow_matched) {
-            int_table.apply();
-        }
-
+        if (hdr.int_header.isValid()) {
 #if INT_NODE_TYPE == INT_SINK_NODE
-        if (standard_metadata.instance_type == 0) {
-            // 正常转发：剥离 INT，并恢复 IPv4 EtherType 和 IP 长度
-            if (hdr.int_header.isValid()) {
+            if (standard_metadata.instance_type == 0) {
+                // 正常转发：剥离 INT，并恢复 IPv4 EtherType 和 IP 长度
                 bit<16> int_bytes = (bit<16>)HEADER_LENGTH_INT
                     + (bit<16>)METADATA_LENGTH_INT * (bit<16>)hdr.int_header.count;
                 hdr.ipv4.totalLen = hdr.ipv4.totalLen - int_bytes;
                 hdr.ethernet.etherType = TYPE_IPV4;
                 hdr.int_header.setInvalid();
                 hdr.int_metadata.pop_front(MAX_INT_METADATA);
+            } else if (standard_metadata.instance_type == 1) {
+                // Sink 对每个原报文只在上送副本上执行一次末跳插入判定
+                hdr.ipv4.ttl = meta.forwarded_ttl;
+                if (meta.flow_matched) {
+                    int_table.apply();
+                }
+
+                // 截断到 INT 元数据末尾
+                bit<32> length = 0;
+                length = length + HEADER_LENGTH_ETHERNET;
+                length = length + HEADER_LENGTH_IPV4;
+                length = length + HEADER_LENGTH_INT;
+                length = length + (bit<32>)METADATA_LENGTH_INT * (bit<32>)hdr.int_header.count;
+                truncate(length);
             }
-        } else if (standard_metadata.instance_type == 1) {
-            // 入口克隆数据包：截断到 INT 元数据末尾，仅保留遥测内容
-            bit<32> length = 0;
-            length = length + HEADER_LENGTH_ETHERNET;
-            length = length + HEADER_LENGTH_IPV4;
-            length = length + HEADER_LENGTH_INT;
-            length = length + (bit<32>)METADATA_LENGTH_INT * (bit<32>)hdr.int_header.count;
-            truncate(length);
-        }
+#else
+            if (meta.flow_matched) {
+                int_table.apply();
+            }
 #endif
+        }
     }
 }
 

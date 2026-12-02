@@ -28,6 +28,7 @@ PAYLOAD_SIZE = 32
 TCP_EARLY = b"tt-int tcp early\n"
 TCP_LATE = b"tt-int tcp late\n"
 FULL_STACK = ((4, 4), (3, 3), (2, 2), (1, 1))
+SINK_HOP = (5, 5)
 CAPPED_STACK = ((2, 2), (1, 1))
 SECOND_STACK = ((4, 4), (2, 2), (1, 1))
 MAX_STACK = tuple(FULL_METADATA_STACK)
@@ -43,6 +44,8 @@ EXPECTED_INGRESS = {
     9: (H1_IP, CAPPED_STACK),
     10: (H1_IP, MAX_STACK),
 }
+# 流 2 的首包已达条目上限，s5 在下一包才有空间插入。
+SINK_INSERTION_TAGS = {3, 4, 7}
 
 UDP_RECEIVER = """
 import socket
@@ -214,24 +217,34 @@ def _exchange_tcp(net: Network) -> None:
     for switch in net.switches.values():
         switch.client.write_register("time_th", TCP_FLOW_NUM, TCP_THRESHOLD_US)
 
-    client = net.switch("s1").client
-    udp_last_ts = client.read_register("last_ts", UDP_FLOW_NUM)
-    assert client.read_register("last_ts", TCP_FLOW_NUM) == 0
+    clients = [net.switch(name).client for name in ("s1", "s5")]
+    udp_last_ts = [client.read_register("last_ts", UDP_FLOW_NUM) for client in clients]
+    for client in clients:
+        assert client.read_register("last_ts", TCP_FLOW_NUM) == 0
 
-    reports: Queue[bytes] = Queue()
-    unregister = net.switch("s5").client.on_packet_in(
-        lambda payload, _metadata: reports.put(payload)
-    )
+    samples: Queue[IntHeader] = Queue()
+
+    def collect_sink_sample(payload: bytes, _metadata: dict[str, int]) -> None:
+        report = decode_report(payload)
+        if report.metadata and report.metadata[0].switch_id == SINK_HOP[0]:
+            samples.put(report)
+
+    unregister = net.switch("s5").client.on_packet_in(collect_sink_sample)
     try:
         _tcp_echo(net)
-        report = decode_report(reports.get(timeout=5))
-        assert report.underlayer.proto == PROTO_TCP
-        assert _metadata_stack(report)[-len(FULL_STACK):] == FULL_STACK
+        # s5 应在 SYN 和超阈值的第二段应用数据上各插入一次
+        for _ in range(2):
+            report = samples.get(timeout=5)
+            assert report.underlayer.proto == PROTO_TCP
+            assert report.underlayer.ttl == INIT_TTL - 5, report.underlayer.ttl
+            stack = _metadata_stack(report)
+            assert stack == (SINK_HOP, *FULL_STACK), stack
+
+        assert all(client.read_register("last_ts", TCP_FLOW_NUM) > 0 for client in clients)
+        assert [client.read_register("last_ts", UDP_FLOW_NUM) for client in clients] == udp_last_ts
+        assert samples.empty(), "同一 TCP 阈值窗口内重复收到 s5 的元数据"
     finally:
         unregister()
-
-    assert client.read_register("last_ts", TCP_FLOW_NUM) > 0
-    assert client.read_register("last_ts", UDP_FLOW_NUM) == udp_last_ts
 
 
 def _packets_to_h5(packets, protocol: int) -> list:
@@ -273,20 +286,19 @@ def _check_egress(packets: list) -> None:
 
 
 def _check_clones(clones: list[bytes]) -> None:
-    upstream_stacks = []
+    reported_stacks = []
     for payload in clones:
         report = decode_report(payload)
         assert report.underlayer.proto == PROTO_UDP
         assert report.init_ttl == INIT_TTL
-        stack = _metadata_stack(report)
-        # 克隆进入 egress 时，s5 可能再插入一条。达到上限的报文除外
-        upstream = stack[1:] if stack[:1] == ((5, 4),) else stack
-        if upstream in (CAPPED_STACK, SECOND_STACK, MAX_STACK):
-            assert stack == upstream, stack
-        upstream_stacks.append((report.underlayer.src, upstream))
-    expected = Counter((source, stack) for source, stack in EXPECTED_INGRESS.values()
-                       if stack is not None)
-    assert Counter(upstream_stacks) == expected, upstream_stacks
+        assert report.underlayer.ttl == INIT_TTL - 5
+        reported_stacks.append((report.underlayer.src, _metadata_stack(report)))
+    expected = Counter(
+        (source, (SINK_HOP, *stack) if tag in SINK_INSERTION_TAGS else stack)
+        for tag, (source, stack) in EXPECTED_INGRESS.items()
+        if stack is not None
+    )
+    assert Counter(reported_stacks) == expected, reported_stacks
 
 
 def _check_tcp_wire(ingress: list, egress: list) -> None:

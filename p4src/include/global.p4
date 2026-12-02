@@ -10,8 +10,6 @@
 
 #include "headers.p4"
 
-typedef bit<48> timestamp_t;
-
 // 时间阈值与每包最大遥测条数的默认值
 const timestamp_t DEFAULT_TIME_THRESHOLD = 48w1_000_000;  // 默认 1s（单位：微秒）
 const bit<8>      DEFAULT_MAX_COUNT      = MAX_INT_METADATA;

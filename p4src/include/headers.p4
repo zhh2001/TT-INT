@@ -31,6 +31,7 @@ typedef bit<3>  flags_t;
 typedef bit<8>                switchId_t;
 typedef bit<8>                hopNum_t;
 typedef bit<FLOW_ID_BITS>     flowId_t;
+typedef bit<48>               timestamp_t;
 
 const etherType_t TYPE_IPV4     = 16w0x0800;
 const etherType_t TYPE_ARP      = 16w0x0806;  // 地址解析协议
@@ -103,14 +104,18 @@ struct headers {
     int_metadata_t[MAX_INT_METADATA] int_metadata;
 }
 
-#define INT_FLOW_CLONE_FIELDS 1
+#define INT_CLONE_FIELDS 1
 
 struct metadata {
-    @field_list(INT_FLOW_CLONE_FIELDS)
-    flowId_t  flow_num;            // 当前数据包所属流的索引
-    @field_list(INT_FLOW_CLONE_FIELDS)
-    bool      flow_matched;        // 已通过流表取得有效索引
-    bit<8>    int_metadata_count;  // parser 中递减的剩余条目数
+    @field_list(INT_CLONE_FIELDS)
+    flowId_t     flow_num;            // 当前数据包所属流的索引
+    @field_list(INT_CLONE_FIELDS)
+    bool         flow_matched;        // 已通过流表取得有效索引
+    @field_list(INT_CLONE_FIELDS)
+    timestamp_t  ingress_timestamp;   // 原报文的入向时间戳
+    @field_list(INT_CLONE_FIELDS)
+    bit<8>       forwarded_ttl;        // 原报文经过 Sink 转发后的 TTL
+    bit<8>       int_metadata_count;  // parser 中递减的剩余条目数
 }
 
 error {
