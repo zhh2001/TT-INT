@@ -1,11 +1,14 @@
 """TT-INT 报文协议定义。"""
 
 from scapy.fields import ByteField, FieldLenField, PacketListField
-from scapy.packet import Packet, bind_layers
 from scapy.layers.inet import IP
+from scapy.layers.l2 import Ether
+from scapy.packet import Packet, bind_layers
 
 
-PROTO_INT = 0xFD
+ETHERTYPE_IPV4 = 0x0800
+ETHERTYPE_TT_INT = 0x88B5
+PROTO_TCP = 0x06
 PROTO_UDP = 0x11
 MAX_INT_METADATA = 255
 
@@ -36,4 +39,11 @@ class IntHeader(Packet):
     ]
 
 
-bind_layers(IP, IntHeader, proto=PROTO_INT)
+class IntIPv4(IP):
+    name = "TT-INT IPv4"
+
+    def guess_payload_class(self, _payload):
+        return IntHeader
+
+
+bind_layers(Ether, IntIPv4, type=ETHERTYPE_TT_INT)

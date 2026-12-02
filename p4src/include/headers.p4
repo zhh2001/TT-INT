@@ -38,6 +38,7 @@ const etherType_t TYPE_VLAN     = 16w0x8100;
 const etherType_t TYPE_IPV6     = 16w0x86DD;
 const etherType_t TYPE_LLDP     = 16w0x88CC;  // 链路层发现协议
 const etherType_t TYPE_PROFINET = 16w0x8892;  // 工业以太网
+const etherType_t TYPE_TT_INT   = 16w0x88B5;  // INT 域内的本地实验类型
 
 const dscp_t DSCP_DEFAULT = 6w0b000000;  // 普通优先级
 const dscp_t DSCP_CS1     = 6w0b001000;
@@ -54,7 +55,6 @@ const protocol_t PROTO_TCP    = 8w0x06;
 const protocol_t PROTO_UDP    = 8w0x11;
 const protocol_t PROTO_GRE    = 8w0x2F;
 const protocol_t PROTO_OSPF   = 8w0x59;
-const protocol_t PROTO_INT    = 8w0xFD;
 
 const flags_t FLAGS_DF = 3w0b010;  // 不允许分片
 const flags_t FLAGS_MF = 3w0b001;  // 有后续分片

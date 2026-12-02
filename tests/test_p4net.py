@@ -1,4 +1,4 @@
-"""验证五交换机链路上的 UDP 遥测和 IPv4 普通转发。"""
+"""验证五交换机链路上的 TCP/UDP 遥测和 ICMP 转发"""
 
 import subprocess
 import sys
@@ -9,21 +9,24 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 
 from p4net import Network
-from scapy.layers.inet import IP, UDP
+from scapy.layers.inet import IP, TCP, UDP
 from scapy.utils import rdpcap
 
 from controllers.s5 import decode_report
-from int_proto import IntHeader, PROTO_INT, PROTO_UDP
-from main import FLOW_NUM, H1_IP, H5_IP, setup, topology
+from int_proto import ETHERTYPE_IPV4, ETHERTYPE_TT_INT, IntHeader, PROTO_TCP, PROTO_UDP
+from main import H1_IP, H5_IP, TCP_FLOW_NUM, UDP_FLOW_NUM, setup, topology
 from tests.test_basic import FULL_METADATA_STACK, build_int_packet
 
 TIME_THRESHOLD_US = 250_000
 SECOND_THRESHOLD_US = 1_000_000
+TCP_THRESHOLD_US = 1_000_000
 SECOND_IP = "10.0.1.2"
-SECOND_FLOW_NUM = 1
+SECOND_FLOW_NUM = 2
 UNCONFIGURED_IP = "10.0.1.3"
 INIT_TTL = 64
 PAYLOAD_SIZE = 32
+TCP_EARLY = b"tt-int tcp early\n"
+TCP_LATE = b"tt-int tcp late\n"
 FULL_STACK = ((4, 4), (3, 3), (2, 2), (1, 1))
 CAPPED_STACK = ((2, 2), (1, 1))
 SECOND_STACK = ((4, 4), (2, 2), (1, 1))
@@ -91,20 +94,25 @@ with socket.socket() as listener:
     conn, _ = listener.accept()
     with conn, conn.makefile("rb") as stream:
         conn.settimeout(5)
-        conn.sendall(stream.readline())
+        for _ in range(2):
+            conn.sendall(stream.readline())
 """
 
-TCP_CLIENT = r"""
+TCP_CLIENT = """
 import socket
 import sys
+import time
 
-src, dst = sys.argv[1:]
-payload = b"tt-int tcp\n"
+src, dst, interval, *payloads = sys.argv[1:]
 with socket.create_connection((dst, 1234), timeout=3, source_address=(src, 0)) as conn:
-    conn.sendall(payload)
     with conn.makefile("rb") as stream:
-        echoed = stream.readline()
-        assert echoed == payload, echoed
+        for index, encoded in enumerate(payloads):
+            if index:
+                time.sleep(float(interval))
+            payload = bytes.fromhex(encoded)
+            conn.sendall(payload)
+            echoed = stream.readline()
+            assert echoed == payload, echoed
 """
 
 
@@ -114,7 +122,7 @@ def _metadata_stack(header: IntHeader) -> tuple[tuple[int, int], ...]:
 
 def _set_max_count(net: Network, count: int) -> None:
     for switch in net.switches.values():
-        switch.client.write_register("max_cnt", FLOW_NUM, count)
+        switch.client.write_register("max_cnt", UDP_FLOW_NUM, count)
 
 
 def _send(net: Network, *tags: int) -> None:
@@ -130,12 +138,16 @@ def _exchange_packets(net: Network) -> list[bytes]:
         net.host("h1").exec(["ip", "addr", "add", f"{address}/24", "dev", "h1-eth0"])
     for name, switch in net.switches.items():
         client = switch.client
-        client.write_register("time_th", FLOW_NUM, TIME_THRESHOLD_US)
-        # s3 没有流 1 的表项，带 INT 的报文应直接继续转发。
+        client.write_register("time_th", UDP_FLOW_NUM, TIME_THRESHOLD_US)
+        # s3 没有第二条 UDP 流的表项，带 INT 的报文应直接继续转发
         if name != "s3":
             client.insert_table_entry(
                 "MyIngress.flow_id_table",
-                {"hdr.ipv4.srcAddr": SECOND_IP, "hdr.ipv4.dstAddr": H5_IP},
+                {
+                    "hdr.ipv4.srcAddr": SECOND_IP,
+                    "hdr.ipv4.dstAddr": H5_IP,
+                    "hdr.ipv4.protocol": PROTO_UDP,
+                },
                 "MyIngress.set_flow_num",
                 {"flow_num": SECOND_FLOW_NUM},
             )
@@ -148,7 +160,7 @@ def _exchange_packets(net: Network) -> list[bytes]:
         lambda payload, _metadata: reports.put(payload)
     )
     try:
-        # 从 last_ts=0 开始时，第一包也需要跨过时间阈值。
+        # 从 last_ts=0 开始时，第一包也需要跨过时间阈值
         time.sleep(SECOND_THRESHOLD_US / 1_000_000)
         with net.host("h5").popen(
             [sys.executable, "-c", UDP_RECEIVER, H5_IP, str(len(EXPECTED_INGRESS))],
@@ -181,10 +193,7 @@ def _exchange_packets(net: Network) -> list[bytes]:
         unregister()
 
 
-def _check_ipv4_passthrough(net: Network) -> None:
-    pings = net.pingall(count=1, timeout=2)
-    assert pings == {("h1", "h5"): True, ("h5", "h1"): True}, pings
-
+def _tcp_echo(net: Network) -> None:
     with net.host("h5").popen(
         [sys.executable, "-c", TCP_SERVER, H5_IP],
         stdout=subprocess.PIPE,
@@ -193,43 +202,69 @@ def _check_ipv4_passthrough(net: Network) -> None:
         ready = server.stdout.readline()
         assert ready == b"ready\n", ready
         net.host("h1").exec(
-            [sys.executable, "-c", TCP_CLIENT, H1_IP, H5_IP], timeout=6
+            [sys.executable, "-c", TCP_CLIENT, H1_IP, H5_IP,
+             str(TCP_THRESHOLD_US / 1_000_000 + 0.15), TCP_EARLY.hex(), TCP_LATE.hex()],
+            timeout=6,
         )
         stdout, _ = server.communicate(timeout=6)
         assert server.poll() == 0, stdout
 
 
-def _udp_flow_packets(path: Path) -> list:
-    packets = [packet for packet in rdpcap(str(path))
-               if IP in packet and packet[IP].dst == H5_IP
-               and packet[IP].proto in (PROTO_INT, PROTO_UDP)]
-    assert len(packets) == len(EXPECTED_INGRESS), f"{path.name} 收到 {len(packets)} 个测试包"
-    return packets
+def _exchange_tcp(net: Network) -> None:
+    for switch in net.switches.values():
+        switch.client.write_register("time_th", TCP_FLOW_NUM, TCP_THRESHOLD_US)
+
+    client = net.switch("s1").client
+    udp_last_ts = client.read_register("last_ts", UDP_FLOW_NUM)
+    assert client.read_register("last_ts", TCP_FLOW_NUM) == 0
+
+    reports: Queue[bytes] = Queue()
+    unregister = net.switch("s5").client.on_packet_in(
+        lambda payload, _metadata: reports.put(payload)
+    )
+    try:
+        _tcp_echo(net)
+        report = decode_report(reports.get(timeout=5))
+        assert report.underlayer.proto == PROTO_TCP
+        assert _metadata_stack(report)[-len(FULL_STACK):] == FULL_STACK
+    finally:
+        unregister()
+
+    assert client.read_register("last_ts", TCP_FLOW_NUM) > 0
+    assert client.read_register("last_ts", UDP_FLOW_NUM) == udp_last_ts
 
 
-def _check_ingress(path: Path) -> None:
+def _packets_to_h5(packets, protocol: int) -> list:
+    return [packet for packet in packets
+            if isinstance(packet.payload, IP) and packet.payload.dst == H5_IP
+            and packet.payload.proto == protocol]
+
+
+def _check_ingress(packets: list) -> None:
+    assert len(packets) == len(EXPECTED_INGRESS)
     observed = {}
-    for packet in _udp_flow_packets(path):
-        ip = packet[IP]
+    for packet in packets:
+        ip = packet.payload
         assert ip.ttl == INIT_TTL - 4
         marker = bytes(packet)[-PAYLOAD_SIZE:]
         assert marker == bytes([marker[0]]) * PAYLOAD_SIZE, marker
-        if ip.proto == PROTO_INT:
+        if packet.type == ETHERTYPE_TT_INT:
             header = packet[IntHeader]
             assert header.init_ttl == INIT_TTL
             stack = _metadata_stack(header)
             assert header.count == len(stack)
         else:
-            assert ip.proto == PROTO_UDP
+            assert packet.type == ETHERTYPE_IPV4
             assert ip.len == ip.ihl * 4 + 8 + PAYLOAD_SIZE, ip.len
             stack = None
         observed[marker[0]] = (ip.src, stack)
     assert observed == EXPECTED_INGRESS, observed
 
 
-def _check_egress(path: Path) -> None:
+def _check_egress(packets: list) -> None:
     payloads = []
-    for packet in _udp_flow_packets(path):
+    for packet in packets:
+        assert packet.type == ETHERTYPE_IPV4
         ip = packet[IP]
         assert ip.proto == PROTO_UDP and ip.ttl == INIT_TTL - 5
         assert ip.len == ip.ihl * 4 + 8 + PAYLOAD_SIZE, ip.len
@@ -241,9 +276,10 @@ def _check_clones(clones: list[bytes]) -> None:
     upstream_stacks = []
     for payload in clones:
         report = decode_report(payload)
+        assert report.underlayer.proto == PROTO_UDP
         assert report.init_ttl == INIT_TTL
         stack = _metadata_stack(report)
-        # 克隆进入 egress 时，s5 可能再插入一条。达到上限的报文除外。
+        # 克隆进入 egress 时，s5 可能再插入一条。达到上限的报文除外
         upstream = stack[1:] if stack[:1] == ((5, 4),) else stack
         if upstream in (CAPPED_STACK, SECOND_STACK, MAX_STACK):
             assert stack == upstream, stack
@@ -253,6 +289,24 @@ def _check_clones(clones: list[bytes]) -> None:
     assert Counter(upstream_stacks) == expected, upstream_stacks
 
 
+def _check_tcp_wire(ingress: list, egress: list) -> None:
+    stacks = {}
+    for tagged, plain in zip(ingress, egress, strict=True):
+        assert tagged.type == ETHERTYPE_TT_INT and plain.type == ETHERTYPE_IPV4
+        header = tagged[IntHeader]
+        stack = _metadata_stack(header)
+        assert header.count == len(stack)
+        assert tagged.payload.len == plain[IP].len + 2 + 2 * header.count
+
+        tcp_length = plain[IP].len - plain[IP].ihl * 4
+        assert bytes(header.payload)[:tcp_length] == bytes(plain[TCP])[:tcp_length]
+        payload = bytes(plain[TCP].payload)
+        if payload in (TCP_EARLY, TCP_LATE):
+            stacks[payload] = stack
+
+    assert stacks == {TCP_EARLY: (), TCP_LATE: FULL_STACK}, stacks
+
+
 def run() -> None:
     with TemporaryDirectory(prefix="tt-int-") as directory:
         root = Path(directory)
@@ -260,13 +314,18 @@ def run() -> None:
         with Network(topology, log_dir=root / "log", pcap_dir=pcap) as net:
             setup(net)
             clones = _exchange_packets(net)
-            _check_ipv4_passthrough(net)
+            pings = net.pingall(count=1, timeout=2)
+            assert pings == {("h1", "h5"): True, ("h5", "h1"): True}, pings
+            _exchange_tcp(net)
 
-        _check_ingress(pcap / "s5-eth1_in.pcap")
-        _check_egress(pcap / "s5-eth2_out.pcap")
+        ingress = rdpcap(str(pcap / "s5-eth1_in.pcap"))
+        egress = rdpcap(str(pcap / "s5-eth2_out.pcap"))
+        _check_ingress(_packets_to_h5(ingress, PROTO_UDP))
+        _check_egress(_packets_to_h5(egress, PROTO_UDP))
         _check_clones(clones)
+        _check_tcp_wire(_packets_to_h5(ingress, PROTO_TCP), _packets_to_h5(egress, PROTO_TCP))
 
-    print("[PASS] P4Net 端到端：UDP 遥测、Sink 上送和 ICMP/TCP 转发")
+    print("[PASS] P4Net 端到端：TCP/UDP 遥测、Sink 上送和 ICMP 转发")
 
 
 if __name__ == "__main__":

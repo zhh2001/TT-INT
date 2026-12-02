@@ -8,6 +8,7 @@ from p4net import Network
 from p4net.topo import Topology
 
 from controllers.s5 import CPU_PORT, setup_sink
+from int_proto import PROTO_TCP, PROTO_UDP
 
 ROOT = Path(__file__).resolve().parent
 HOST_ADDRESSES = {
@@ -17,7 +18,8 @@ HOST_ADDRESSES = {
 HOST_GATEWAYS = {"h1": "10.0.1.254", "h5": "10.0.5.254"}
 H1_IP = str(HOST_ADDRESSES["h1"].ip)
 H5_IP = str(HOST_ADDRESSES["h5"].ip)
-FLOW_NUM = 0
+UDP_FLOW_NUM = 0
+TCP_FLOW_NUM = 1
 
 
 def build_topology() -> Topology:
@@ -83,12 +85,17 @@ def setup(net: Network) -> None:
                 "MyIngress.ipv4_forward",
                 {"dstAddr": peer.mac, "port": port},
             )
-        client.insert_table_entry(
-            "MyIngress.flow_id_table",
-            {"hdr.ipv4.srcAddr": H1_IP, "hdr.ipv4.dstAddr": H5_IP},
-            "MyIngress.set_flow_num",
-            {"flow_num": FLOW_NUM},
-        )
+        for protocol, flow_num in ((PROTO_UDP, UDP_FLOW_NUM), (PROTO_TCP, TCP_FLOW_NUM)):
+            client.insert_table_entry(
+                "MyIngress.flow_id_table",
+                {
+                    "hdr.ipv4.srcAddr": H1_IP,
+                    "hdr.ipv4.dstAddr": H5_IP,
+                    "hdr.ipv4.protocol": protocol,
+                },
+                "MyIngress.set_flow_num",
+                {"flow_num": flow_num},
+            )
 
     setup_sink(net.switch("s5"))
 

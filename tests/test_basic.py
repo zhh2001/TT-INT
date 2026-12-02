@@ -23,7 +23,8 @@ sys.path.insert(0, ROOT)
 
 from scapy.all import AsyncSniffer, Ether, IP, UDP, sendp  # noqa: E402
 
-from int_proto import IntHeader, IntMetadata, MAX_INT_METADATA, PROTO_INT  # noqa: E402
+from int_proto import ETHERTYPE_TT_INT, IntHeader, IntIPv4, IntMetadata  # noqa: E402
+from int_proto import MAX_INT_METADATA, PROTO_UDP  # noqa: E402
 from tests.topo import bmv2_chain                  # noqa: E402
 
 
@@ -41,7 +42,7 @@ S1_TABLE_SCRIPT = f"""
 table_set_default ipv4_lpm drop
 table_set_default int_table add_int_metadata 1
 table_add ipv4_lpm ipv4_forward 10.0.5.5/32 => 00:01:0a:00:02:01 2
-table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} => 0
+table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} {PROTO_UDP} => 0
 register_write time_th 0 {TIME_TH_US}
 register_write last_ts 0 0
 register_write max_cnt 0 0
@@ -51,7 +52,7 @@ S2_TABLE_SCRIPT = f"""
 table_set_default ipv4_lpm drop
 table_set_default int_table add_int_metadata 2
 table_add ipv4_lpm ipv4_forward 10.0.5.5/32 => 00:00:0a:00:05:05 2
-table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} => 0
+table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} {PROTO_UDP} => 0
 register_write time_th 0 {TIME_TH_US}
 register_write last_ts 0 0
 register_write max_cnt 0 0
@@ -71,7 +72,9 @@ def build_int_packet(tag: int, metadata: list[tuple[int, int]]) -> Ether:
     ip = packet[IP]
     udp = bytes(ip.payload)
     ip.remove_payload()
-    # 预填栈用于覆盖容量边界，保留普通测试包的入向 TTL。
+    packet.type = ETHERTYPE_TT_INT
+    ip.proto = PROTO_UDP
+    # 预填栈用于覆盖容量边界，保留普通测试包的入向 TTL
     ip.add_payload(IntHeader(
         count=len(metadata),
         init_ttl=INIT_TTL,
@@ -81,15 +84,15 @@ def build_int_packet(tag: int, metadata: list[tuple[int, int]]) -> Ether:
 
 
 def _classify(pkts):
-    """筛选出 src=SRC_IP, dst=DST_IP 的 IP 报文，按 payload tag 分组。
+    """筛选出 src=SRC_IP, dst=DST_IP 的 IP 报文，按 payload tag 分组
 
-    payload 末尾连续 32 字节相同即为 tag 区，取最后一字节作为 tag。
+    payload 末尾连续 32 字节相同即为 tag 区，取最后一字节作为 tag
     """
     by_tag: dict[int, list] = {}
     for p in pkts:
-        if not p.haslayer(IP):
+        if not p.haslayer(IntIPv4):
             continue
-        ip = p[IP]
+        ip = p[IntIPv4]
         if ip.src != SRC_IP or ip.dst != DST_IP:
             continue
         raw = bytes(p)
@@ -107,8 +110,8 @@ def _classify(pkts):
 
 
 def _expect_int(pkt, expected_count: int, expected_metadata: list[tuple[int, int]]):
-    ip = pkt[IP]
-    assert ip.proto == PROTO_INT, f"期望 IP.proto=={PROTO_INT:#x}, 实际 {ip.proto:#x}"
+    assert pkt.type == ETHERTYPE_TT_INT
+    assert pkt[IntIPv4].proto == PROTO_UDP
     assert pkt.haslayer(IntHeader), "未解析出 IntHeader"
     inth = pkt[IntHeader]
     assert inth.count == expected_count, (
@@ -124,8 +127,8 @@ def _expect_int(pkt, expected_count: int, expected_metadata: list[tuple[int, int
 
 
 def _expect_no_metadata(pkt):
-    ip = pkt[IP]
-    assert ip.proto == PROTO_INT, f"期望 IP.proto=={PROTO_INT:#x}, 实际 {ip.proto:#x}"
+    assert pkt.type == ETHERTYPE_TT_INT
+    assert pkt[IntIPv4].proto == PROTO_UDP
     inth = pkt[IntHeader]
     assert inth.count == 0, f"期望 count=0（阈值内不插入），实际 {inth.count}"
     assert len(inth.metadata) == 0
@@ -133,7 +136,7 @@ def _expect_no_metadata(pkt):
 
 def _expect_full_stack(pkt, tag: int, metadata: list[tuple[int, int]]) -> None:
     _expect_int(pkt, MAX_INT_METADATA, metadata)
-    ip = pkt[IP]
+    ip = pkt[IntIPv4]
     udp = bytes(build_packet(tag)[UDP])
     expected_len = ip.ihl * 4 + 2 + MAX_INT_METADATA * 2 + len(udp)
     assert ip.len == expected_len == len(bytes(ip)), f"IPv4 长度不正确：{ip.len}"
@@ -151,7 +154,8 @@ def run() -> int:
         tx_iface = chain.tx_iface
 
         # AsyncSniffer 在另一个线程持续抓包；start 后短暂停留以确保已就绪
-        sniffer = AsyncSniffer(iface=tx_iface, store=True, filter="ip")
+        sniffer = AsyncSniffer(iface=tx_iface, store=True,
+                               filter=f"ether proto {ETHERTYPE_TT_INT:#x}")
         sniffer.start()
         time.sleep(0.3)
 
@@ -168,12 +172,12 @@ def run() -> int:
 
         chain.s2.cli(f"register_write max_cnt 0 {MAX_INT_METADATA}\n")
 
-        # s1 使用默认上限，s2 使用显式配置的上限。
-        # s1 将 254 条补到 255 条，s2 收到满栈后保留已有条目。
+        # s1 使用默认上限，s2 使用显式配置的上限
+        # s1 将 254 条补到 255 条，s2 收到满栈后保留已有条目
         time.sleep(TIME_TH_US / 1_000_000 + 0.05)
         sendp(build_int_packet(4, almost_full), iface=rx_iface, verbose=False)
 
-        # 满栈报文不更新插入时间戳，紧随的普通报文仍可在两跳插入。
+        # 满栈报文不更新插入时间戳，紧随的普通报文仍可在两跳插入
         time.sleep(TIME_TH_US / 1_000_000 + 0.05)
         sendp([build_int_packet(5, FULL_METADATA_STACK), build_packet(6)],
               iface=rx_iface, verbose=False)

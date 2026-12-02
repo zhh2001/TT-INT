@@ -18,14 +18,15 @@ parser MyParser(packet_in packet,
         packet.extract(hdr.ethernet);
         transition select(hdr.ethernet.etherType) {
             TYPE_IPV4: parse_ipv4;
+            TYPE_TT_INT: parse_ipv4;
             default:   accept;
         }
     }
 
     state parse_ipv4 {
         packet.extract(hdr.ipv4);
-        transition select(hdr.ipv4.protocol) {
-            PROTO_INT: parse_int_header;
+        transition select(hdr.ethernet.etherType) {
+            TYPE_TT_INT: parse_int_header;
             default:   accept;
         }
     }

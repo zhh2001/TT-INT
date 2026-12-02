@@ -12,7 +12,6 @@ from scapy.packet import Packet
 from scapy.sendrecv import sniff
 from scapy.utils import hexdump
 
-INT_PROTO = 0xFD
 CUSTOM_PROTO = 0xFC
 UDP_PROTO = 0x11
 TCP_PROTO = 0x06

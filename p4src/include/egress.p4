@@ -59,12 +59,12 @@ control MyEgress(inout headers hdr,
 
 #if INT_NODE_TYPE == INT_SINK_NODE
         if (standard_metadata.instance_type == 0) {
-            // 正常转发：从外发数据包中剥离 INT 信息，并把 IP 长度还原
+            // 正常转发：剥离 INT，并恢复 IPv4 EtherType 和 IP 长度
             if (hdr.int_header.isValid()) {
                 bit<16> int_bytes = (bit<16>)HEADER_LENGTH_INT
                     + (bit<16>)METADATA_LENGTH_INT * (bit<16>)hdr.int_header.count;
                 hdr.ipv4.totalLen = hdr.ipv4.totalLen - int_bytes;
-                hdr.ipv4.protocol = PROTO_UDP;
+                hdr.ethernet.etherType = TYPE_IPV4;
                 hdr.int_header.setInvalid();
                 hdr.int_metadata.pop_front(MAX_INT_METADATA);
             }

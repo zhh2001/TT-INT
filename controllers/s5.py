@@ -3,10 +3,9 @@
 import subprocess
 
 from p4net.network import RunningSwitch
-from scapy.layers.inet import IP
 from scapy.layers.l2 import Ether
 
-from int_proto import IntHeader, PROTO_INT
+from int_proto import IntHeader, IntIPv4
 
 CPU_PORT = 510
 CLONE_SESSION = 105
@@ -14,8 +13,8 @@ CLONE_SESSION = 105
 
 def decode_report(payload: bytes) -> IntHeader:
     frame = Ether(payload)
-    ip = frame.getlayer(IP)
-    if ip is None or ip.proto != PROTO_INT:
+    ip = frame.getlayer(IntIPv4)
+    if ip is None:
         raise ValueError("Sink 上送的报文没有 INT 头")
 
     report = ip.getlayer(IntHeader)

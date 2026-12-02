@@ -38,7 +38,7 @@ control MyIngress(inout headers hdr,
         default_action = NoAction();
     }
 
-    // 将 IPv4 源地址和目的地址映射到遥测寄存器索引。
+    // 将 IPv4 源地址、目的地址和协议号映射到遥测寄存器索引
     action set_flow_num(flowId_t flow_num) {
         meta.flow_num = flow_num;
         meta.flow_matched = true;
@@ -48,6 +48,7 @@ control MyIngress(inout headers hdr,
         key = {
             hdr.ipv4.srcAddr:  exact;
             hdr.ipv4.dstAddr:  exact;
+            hdr.ipv4.protocol: exact;
         }
         actions = {
             set_flow_num;
@@ -62,12 +63,13 @@ control MyIngress(inout headers hdr,
         if (hdr.ipv4.isValid()) {
 #if INT_NODE_TYPE == INT_SOURCE_NODE
             flow_id_table.apply();
-            // 为命中流表的 UDP 报文添加 INT 头，并保存减 TTL 前的值。
-            if (meta.flow_matched && hdr.ipv4.protocol == PROTO_UDP) {
+            // 为命中流表的 TCP/UDP 报文添加 INT 头，并保存减 TTL 前的值
+            if (meta.flow_matched && hdr.ethernet.etherType == TYPE_IPV4
+                    && (hdr.ipv4.protocol == PROTO_TCP || hdr.ipv4.protocol == PROTO_UDP)) {
                 hdr.int_header.setValid();
                 hdr.int_header.count    = 0;
                 hdr.int_header.init_ttl = hdr.ipv4.ttl;
-                hdr.ipv4.protocol       = PROTO_INT;
+                hdr.ethernet.etherType  = TYPE_TT_INT;
                 hdr.ipv4.totalLen       = hdr.ipv4.totalLen + HEADER_LENGTH_INT;
             }
 #else
@@ -79,7 +81,7 @@ control MyIngress(inout headers hdr,
         }
 
 #if INT_NODE_TYPE == INT_SINK_NODE
-        // 保留流匹配结果和索引，供克隆副本执行 egress。
+        // 保留流匹配结果和索引，供克隆副本执行 egress
         if (standard_metadata.instance_type == 0 && hdr.int_header.isValid()) {
             clone_preserving_field_list(CloneType.I2E, 105, INT_FLOW_CLONE_FIELDS);
         }
