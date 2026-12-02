@@ -14,7 +14,7 @@ typedef bit<48> timestamp_t;
 
 // 时间阈值与每包最大遥测条数的默认值
 const timestamp_t DEFAULT_TIME_THRESHOLD = 48w1_000_000;  // 默认 1s（单位：微秒）
-const bit<8>      DEFAULT_MAX_COUNT      = 8w16;
+const bit<8>      DEFAULT_MAX_COUNT      = MAX_INT_METADATA;
 
 // 按流维度组织的状态寄存器
 //   time_th    : 每个流的时间阈值
@@ -64,7 +64,7 @@ bit<8> get_max_cnt(in flowId_t flow_num) {
     if (v == 0) {
         v = DEFAULT_MAX_COUNT;
     }
-    return v;
+    return v > MAX_INT_METADATA ? (bit<8>)MAX_INT_METADATA : v;
 }
 
 #endif  /* _GLOBAL_P4_ */

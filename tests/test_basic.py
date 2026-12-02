@@ -8,6 +8,7 @@
 2. 紧随其后的第二个数据包：在时间阈值内到达，两跳均不再插入
    元数据（count=0）。
 3. 等待超过阈值后再发送：恢复完整插入（count=2）。
+4. 超限配置：栈最多保留 16 条元数据，满栈转发时保持 UDP 内容。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ sys.path.insert(0, ROOT)
 
 from scapy.all import AsyncSniffer, Ether, IP, UDP, sendp  # noqa: E402
 
-from int_proto import IntHeader, PROTO_INT  # noqa: E402
+from int_proto import IntHeader, IntMetadata, PROTO_INT  # noqa: E402
 from tests.topo import bmv2_chain                  # noqa: E402
 
 
@@ -32,6 +33,7 @@ SRC_MAC  = "00:00:0a:00:01:01"
 DST_MAC  = "00:01:0a:00:01:01"
 TIME_TH_US = 100_000  # 100 ms 阈值
 INIT_TTL = 64
+STACK_CAPACITY = 16
 
 S1_TABLE_SCRIPT = f"""
 table_set_default ipv4_lpm drop
@@ -40,7 +42,7 @@ table_add ipv4_lpm ipv4_forward 10.0.5.5/32 => 00:01:0a:00:02:01 2
 table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} => 0
 register_write time_th 0 {TIME_TH_US}
 register_write last_ts 0 0
-register_write max_cnt 0 16
+register_write max_cnt 0 0
 """
 
 S2_TABLE_SCRIPT = f"""
@@ -50,7 +52,7 @@ table_add ipv4_lpm ipv4_forward 10.0.5.5/32 => 00:00:0a:00:05:05 2
 table_add flow_id_table set_flow_num {SRC_IP} {DST_IP} => 0
 register_write time_th 0 {TIME_TH_US}
 register_write last_ts 0 0
-register_write max_cnt 0 16
+register_write max_cnt 0 0
 """
 
 
@@ -60,6 +62,20 @@ def build_packet(payload_tag: int) -> Ether:
             / IP(src=SRC_IP, dst=DST_IP, ttl=INIT_TTL)
             / UDP(sport=4321, dport=1234)
             / payload)
+
+
+def build_int_packet(tag: int, metadata: list[tuple[int, int]]) -> Ether:
+    packet = build_packet(tag)
+    ip = packet[IP]
+    udp = bytes(ip.payload)
+    ip.remove_payload()
+    ip.ttl = INIT_TTL - len(metadata)
+    ip.add_payload(IntHeader(
+        count=len(metadata),
+        init_ttl=INIT_TTL,
+        metadata=[IntMetadata(switch_id=switch, hop_num=hop) for switch, hop in metadata],
+    ) / udp)
+    return packet
 
 
 def _classify(pkts):
@@ -113,8 +129,19 @@ def _expect_no_metadata(pkt):
     assert len(inth.metadata) == 0
 
 
+def _expect_full_stack(pkt, tag: int, metadata: list[tuple[int, int]]) -> None:
+    _expect_int(pkt, STACK_CAPACITY, metadata)
+    ip = pkt[IP]
+    udp = bytes(build_packet(tag)[UDP])
+    expected_len = ip.ihl * 4 + 2 + STACK_CAPACITY * 2 + len(udp)
+    assert ip.len == expected_len == len(bytes(ip)), f"IPv4 长度不正确：{ip.len}"
+    assert bytes(pkt[IntHeader].payload) == udp, "UDP 报文内容改变"
+
+
 def run() -> int:
     log_dir = os.path.join(ROOT, "build", "log")
+    full_stack = [(32 + hop, hop) for hop in range(STACK_CAPACITY, 0, -1)]
+    almost_full = full_stack[1:]
 
     with bmv2_chain(log_dir) as chain:
         chain.s1.cli(S1_TABLE_SCRIPT)
@@ -138,12 +165,23 @@ def run() -> int:
         time.sleep(TIME_TH_US / 1_000_000 + 0.05)
         sendp(build_packet(3), iface=rx_iface, verbose=False)
 
+        for switch in (chain.s1, chain.s2):
+            switch.cli("register_write max_cnt 0 255\n")
+
+        # s1 将 15 条补到 16 条，s2 收到满栈后保留已有条目。
+        time.sleep(TIME_TH_US / 1_000_000 + 0.05)
+        sendp(build_int_packet(4, almost_full), iface=rx_iface, verbose=False)
+
+        # 满栈报文不更新插入时间戳，紧随的普通报文仍可在两跳插入。
+        time.sleep(TIME_TH_US / 1_000_000 + 0.05)
+        sendp([build_int_packet(5, full_stack), build_packet(6)], iface=rx_iface, verbose=False)
+
         time.sleep(0.5)
         sniffer.stop()
 
         groups = _classify(sniffer.results)
 
-        for tag in (1, 2, 3):
+        for tag in range(1, 7):
             assert tag in groups and groups[tag], (
                 f"未抓到 tag={tag} 的数据包"
             )
@@ -154,6 +192,9 @@ def run() -> int:
         _expect_int(groups[1][0], expected_count=2, expected_metadata=[(2, 2), (1, 1)])
         _expect_no_metadata(groups[2][0])
         _expect_int(groups[3][0], expected_count=2, expected_metadata=[(2, 2), (1, 1)])
+        _expect_full_stack(groups[4][0], 4, [(1, STACK_CAPACITY), *almost_full])
+        _expect_full_stack(groups[5][0], 5, full_stack)
+        _expect_int(groups[6][0], expected_count=2, expected_metadata=[(2, 2), (1, 1)])
 
     return 0
 
@@ -168,5 +209,5 @@ if __name__ == "__main__":
         traceback.print_exc()
         rc = 2
     if rc == 0:
-        print("[PASS] 基础时间阈值 INT 行为符合预期")
+        print("[PASS] 基础时间阈值和遥测栈容量符合预期")
     sys.exit(rc)

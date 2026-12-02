@@ -60,7 +60,7 @@ INT 元数据栈中每条记录：
 
 ```
 delta = ingress_global_timestamp - last_ts[flow_num]
-if delta >= time_th[flow_num] && count < max_cnt[flow_num]:
+if delta >= time_th[flow_num] && count < get_max_cnt(flow_num):
     push (switch_id, init_ttl - ipv4.ttl)
     count += 1
     ipv4.totalLen += METADATA_LENGTH_INT
@@ -103,6 +103,8 @@ bash tests/run.sh
    - 阈值内的紧随包：两跳都跳过插入，`count=0`；
    - 超出阈值后的下一个包：恢复完整插入，`count=2`。
 
+测试还将 `max_cnt` 设为 255，验证报文可以从 15 条增加到 16 条，满栈后保留已有遥测和 UDP 内容。
+
 ### P4Net 五交换机端到端测试
 
 ```bash
@@ -131,8 +133,10 @@ h1 cmd python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRA
 
 ```c
 const timestamp_t DEFAULT_TIME_THRESHOLD = 48w1_000_000;  // 1 s
-const bit<8>      DEFAULT_MAX_COUNT      = 8w16;
+const bit<8>      DEFAULT_MAX_COUNT      = MAX_INT_METADATA;
 ```
+
+当前元数据栈容量为 16 条。将 `max_cnt` 设为 `0` 时使用默认值，设为大于 16 的值时按 16 条生效。
 
 在网络运行期间，可通过 BMv2 Thrift 改写流 0 的寄存器。五台交换机的 Thrift 端口为 `10001`~`10005`。以 `s1` 为例，先连接交换机。
 
