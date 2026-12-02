@@ -24,7 +24,7 @@ A Time-Threshold-Based Lightweight In-Band Network Telemetry Scheme for P4-Enabl
 │   ├── test_basic.py    两跳时间阈值测试
 │   ├── topo.py          unshare 命名空间内搭 veth + simple_switch
 │   ├── run_p4net.sh     五交换机端到端测试入口
-│   └── test_p4net.py    时间阈值、条目上限、UDP 交付和 Sink 上送测试
+│   └── test_p4net.py    UDP 遥测、Sink 上送与 IPv4 转发测试
 └── pyproject.toml       uv 管理的 Python 依赖
 ```
 
@@ -54,7 +54,7 @@ INT 元数据栈中每条记录：
 | `last_ts`    | 该流上次插入遥测元数据的时间戳           |
 | `max_cnt`    | 单包允许携带的最大遥测条目数             |
 
-`flow_id_table` 按 IPv4 源地址和目的地址查找 `flow_num`。Source 对已配置的流添加 INT 头，其余报文走普通转发。带 INT 头的报文只在流表命中的交换机上使用该流的遥测寄存器。
+`flow_id_table` 按 IPv4 源地址和目的地址查找 `flow_num`。Source 为匹配到已配置流的 IPv4/UDP 报文添加 INT 头。ICMP、TCP 等普通 IPv4 报文按原协议转发。带 INT 头的报文只在流表命中的交换机上使用该流的遥测寄存器。
 
 `egress` 中的判定逻辑严格按论文 Algorithm 2：
 
@@ -71,7 +71,7 @@ Source 在添加 INT 头时将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 从
 
 ## 环境依赖
 
-- Linux 5.4+、Python 3.10+，以及 `ip`、`tc`、`sysctl` 等网络工具
+- Linux 5.4+、Python 3.10+，以及 `ip`、`tc`、`sysctl`、`ping` 等工具
 - p4c 1.2.5+（`p4c`、`p4c-bm2-ss`）
 - BMv2（`simple_switch`、`simple_switch_CLI`、`simple_switch_grpc`）
 - uv 0.11+，用于安装 P4Net 1.13.0、Scapy 等 Python 依赖
@@ -113,13 +113,15 @@ sudo bash tests/run_p4net.sh
 
 测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑，从 `h1` 交错发送两条已配置流和一条未配置流。测试检查各流的首包插入、阈值内跳过、超阈值恢复和单包条目上限，并验证流表未命中的普通报文直接转发。测试还检查 `h5` 收到原始 UDP 载荷，以及控制器收到正确截断的遥测副本。
 
+测试使用同一个已配置地址对验证双向 ICMP 和 TCP 回显，确认普通转发保留报文协议。
+
 ### 交互式启动整张网络
 
 ```bash
 sudo .venv/bin/python main.py
 ```
 
-在 `p4net>` 中可用 `h1 cmd ip route` 查看主机路由，或用 `s5 table dump MyIngress.ipv4_lpm` 查看转发表。发送一条 IPv4/UDP 报文后，控制器会打印 Sink 上送的 INT 头和元数据。
+在 `p4net>` 中可用 `pingall` 检查双向连通，或用 `s5 table dump MyIngress.ipv4_lpm` 查看转发表。发送一条 IPv4/UDP 报文后，控制器会打印 Sink 上送的 INT 头和元数据。
 
 ```text
 h1 cmd python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"TT-INT", ("10.0.5.5", 1234))'

@@ -62,9 +62,8 @@ control MyIngress(inout headers hdr,
         if (hdr.ipv4.isValid()) {
 #if INT_NODE_TYPE == INT_SOURCE_NODE
             flow_id_table.apply();
-            // 为已配置的流添加 INT 头，并记录转发减 TTL 前的值。
-            if (meta.flow_matched && !hdr.int_header.isValid()
-                    && hdr.ipv4.protocol != PROTO_CUSTOM) {
+            // 为命中流表的 UDP 报文添加 INT 头，并保存减 TTL 前的值。
+            if (meta.flow_matched && hdr.ipv4.protocol == PROTO_UDP) {
                 hdr.int_header.setValid();
                 hdr.int_header.count    = 0;
                 hdr.int_header.init_ttl = hdr.ipv4.ttl;

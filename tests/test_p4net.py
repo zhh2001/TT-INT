@@ -1,4 +1,4 @@
-"""验证五交换机链路上的流状态隔离、条目上限和 Sink 行为。"""
+"""验证五交换机链路上的 UDP 遥测和 IPv4 普通转发。"""
 
 import subprocess
 import sys
@@ -65,6 +65,34 @@ for spec in packets:
         sock.bind((src, 4321))
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ttl))
         sock.sendto(bytes([int(tag)]) * int(payload_size), (dst, 1234))
+"""
+
+TCP_SERVER = """
+import socket
+import sys
+
+with socket.socket() as listener:
+    listener.bind((sys.argv[1], 1234))
+    listener.listen(1)
+    listener.settimeout(5)
+    print("ready", flush=True)
+    conn, _ = listener.accept()
+    with conn, conn.makefile("rb") as stream:
+        conn.settimeout(5)
+        conn.sendall(stream.readline())
+"""
+
+TCP_CLIENT = r"""
+import socket
+import sys
+
+src, dst = sys.argv[1:]
+payload = b"tt-int tcp\n"
+with socket.create_connection((dst, 1234), timeout=3, source_address=(src, 0)) as conn:
+    conn.sendall(payload)
+    with conn.makefile("rb") as stream:
+        echoed = stream.readline()
+        assert echoed == payload, echoed
 """
 
 
@@ -135,16 +163,35 @@ def _exchange_packets(net: Network) -> list[bytes]:
         unregister()
 
 
-def _flow_packets(path: Path) -> list:
+def _check_ipv4_passthrough(net: Network) -> None:
+    pings = net.pingall(count=1, timeout=2)
+    assert pings == {("h1", "h5"): True, ("h5", "h1"): True}, pings
+
+    with net.host("h5").popen(
+        [sys.executable, "-c", TCP_SERVER, H5_IP],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as server:
+        ready = server.stdout.readline()
+        assert ready == b"ready\n", ready
+        net.host("h1").exec(
+            [sys.executable, "-c", TCP_CLIENT, H1_IP, H5_IP], timeout=6
+        )
+        stdout, _ = server.communicate(timeout=6)
+        assert server.poll() == 0, stdout
+
+
+def _udp_flow_packets(path: Path) -> list:
     packets = [packet for packet in rdpcap(str(path))
-               if IP in packet and packet[IP].dst == H5_IP]
+               if IP in packet and packet[IP].dst == H5_IP
+               and packet[IP].proto in (PROTO_INT, PROTO_UDP)]
     assert len(packets) == len(EXPECTED_INGRESS), f"{path.name} 收到 {len(packets)} 个测试包"
     return packets
 
 
 def _check_ingress(path: Path) -> None:
     observed = {}
-    for packet in _flow_packets(path):
+    for packet in _udp_flow_packets(path):
         ip = packet[IP]
         assert ip.ttl == INIT_TTL - 4
         marker = bytes(packet)[-PAYLOAD_SIZE:]
@@ -164,7 +211,7 @@ def _check_ingress(path: Path) -> None:
 
 def _check_egress(path: Path) -> None:
     payloads = []
-    for packet in _flow_packets(path):
+    for packet in _udp_flow_packets(path):
         ip = packet[IP]
         assert ip.proto == PROTO_UDP and ip.ttl == INIT_TTL - 5
         assert ip.len == ip.ihl * 4 + 8 + PAYLOAD_SIZE, ip.len
@@ -195,12 +242,13 @@ def run() -> None:
         with Network(topology, log_dir=root / "log", pcap_dir=pcap) as net:
             setup(net)
             clones = _exchange_packets(net)
+            _check_ipv4_passthrough(net)
 
         _check_ingress(pcap / "s5-eth1_in.pcap")
         _check_egress(pcap / "s5-eth2_out.pcap")
         _check_clones(clones)
 
-    print("[PASS] P4Net 端到端：流状态隔离、时间阈值、条目上限、UDP 交付和 Sink 上送")
+    print("[PASS] P4Net 端到端：UDP 遥测、Sink 上送和 ICMP/TCP 转发")
 
 
 if __name__ == "__main__":

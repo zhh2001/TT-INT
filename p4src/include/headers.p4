@@ -54,7 +54,6 @@ const protocol_t PROTO_TCP    = 8w0x06;
 const protocol_t PROTO_UDP    = 8w0x11;
 const protocol_t PROTO_GRE    = 8w0x2F;
 const protocol_t PROTO_OSPF   = 8w0x59;
-const protocol_t PROTO_CUSTOM = 8w0xFC;
 const protocol_t PROTO_INT    = 8w0xFD;
 
 const flags_t FLAGS_DF = 3w0b010;  // 不允许分片
