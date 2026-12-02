@@ -17,10 +17,9 @@ build/
 p4src/*.json
 p4src/*_p4rt.txt
 
-# Mininet / p4-utils 运行时产物
+# BMv2 运行时产物
 log/
 pcap/
-topology.json
 *.pcap
 
 # 编辑器

@@ -1,4 +1,4 @@
-"""TT-INT 报文协议定义，供测试解析使用。"""
+"""TT-INT 报文协议定义。"""
 
 from scapy.fields import ByteField, FieldLenField, PacketListField
 from scapy.packet import Packet, bind_layers
@@ -13,7 +13,7 @@ class IntMetadata(Packet):
     name = "IntMetadata"
     fields_desc = [
         ByteField("switch_id", 0),
-        ByteField("hop_num",   0),
+        ByteField("hop_num", 0),
     ]
 
     def extract_padding(self, s):

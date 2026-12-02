@@ -5,6 +5,7 @@ description = "Time-Threshold-based Lightweight In-Band Network Telemetry for P4
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "p4net==1.13.0",
     "scapy>=2.5.0",
 ]
 

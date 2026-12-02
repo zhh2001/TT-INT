@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 
 from scapy.all import AsyncSniffer, Ether, IP, UDP, sendp  # noqa: E402
 
-from tests.int_proto import IntHeader, PROTO_INT  # noqa: E402
+from int_proto import IntHeader, PROTO_INT  # noqa: E402
 from tests.topo import bmv2_chain                  # noqa: E402
 
 

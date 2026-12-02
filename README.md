@@ -4,7 +4,7 @@ A Time-Threshold-Based Lightweight In-Band Network Telemetry Scheme for P4-Enabl
 
 论文发表于 *IEEE Transactions on Network and Service Management*，DOI: [10.1109/TNSM.2026.3688086](https://doi.org/10.1109/TNSM.2026.3688086)。
 
-本仓库提供 TT-INT 论文中"基础时间阈值机制"在 BMv2 上的最小可运行实现，以及两套自动化测试。
+本仓库在 BMv2 上实现 TT-INT 论文中的基础时间阈值机制，并提供两套自动化测试。
 
 ## 仓库结构
 
@@ -15,18 +15,17 @@ A Time-Threshold-Based Lightweight In-Band Network Telemetry Scheme for P4-Enabl
 │   ├── transit.p4         INT 中转节点入口（INT_NODE_TYPE=2）
 │   ├── sink.p4            INT 汇聚节点入口（INT_NODE_TYPE=3）
 │   └── include/           parser / ingress / egress / deparser / 寄存器
-├── commands/              每台交换机启动后下发的 simple_switch_CLI 脚本
-├── controllers/           控制面侧脚本占位
+├── controllers/s5.py     配置克隆会话并接收 Sink 遥测副本
+├── int_proto.py           Scapy 侧的 INT 头和元数据定义
 ├── tools/                 拓扑数据、收发辅助脚本
-├── main.py                p4-utils 编排入口（5 交换机直链 + Mininet）
+├── main.py                P4Net 五交换机拓扑、启动入口和表项配置
 ├── tests/
 │   ├── run.sh             无 root 的 BMv2 功能测试
-│   ├── test_basic.py      上面那条路径的断言主体
+│   ├── test_basic.py      两跳时间阈值测试
 │   ├── topo.py            unshare 命名空间内搭 veth + simple_switch
-│   ├── int_proto.py       scapy 侧的 INT 头/元数据定义
-│   ├── run_mininet.sh     带 sudo 的 Mininet 端到端测试
-│   └── test_mininet.py    上面那条路径的断言主体
-└── pyproject.toml         uv 管理的测试依赖
+│   ├── run_p4net.sh       五交换机端到端测试入口
+│   └── test_p4net.py      时间阈值、条目上限、UDP 交付和 Sink 上送测试
+└── pyproject.toml         uv 管理的 Python 依赖
 ```
 
 ## 数据平面要点
@@ -55,7 +54,7 @@ INT 元数据栈中每条记录：
 | `last_ts`    | 该流上次插入遥测元数据的时间戳           |
 | `max_cnt`    | 单包允许携带的最大遥测条目数             |
 
-`flow_id_table` 通过 5 元组（当前实现取 `srcAddr` + `dstAddr` 即足够覆盖测试场景）映射到一个紧凑的 `flow_num`。
+`flow_id_table` 按 IPv4 源地址和目的地址查找 `flow_num`。
 
 `egress` 中的判定逻辑严格按论文 Algorithm 2：
 
@@ -68,16 +67,21 @@ if delta >= time_th[flow_num] && count < max_cnt[flow_num]:
     last_ts[flow_num] = ingress_global_timestamp
 ```
 
-Source 节点在 `ingress` 阶段为首次进入 INT 域的数据包安装 INT 头，并把当时的 IPv4 TTL 写入 `init_ttl`；Sink 节点把整段 INT 信息克隆到 CPU 端口，再从正常转发的数据包中剥离。
+Source 在 `ingress` 中添加 INT 头，并将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 从正常转发的报文中剥离 INT 信息并恢复 UDP 协议号，同时将截断至 INT 元数据末尾的副本通过 CPU 端口上送。
 
 ## 环境依赖
 
-- p4c 1.2.5+（`p4c-bm2-ss`）
+- Linux 5.4+、Python 3.10+，以及 `ip`、`tc`、`sysctl` 等网络工具
+- p4c 1.2.5+（`p4c`、`p4c-bm2-ss`）
 - BMv2（`simple_switch`、`simple_switch_CLI`、`simple_switch_grpc`）
-- p4-utils 0.2 + 对应 Mininet（仅 Mininet 路径需要）
-- bridge-utils（`enableCpuPort` 调用 `brctl`）
-- [uv](https://docs.astral.sh/uv/) 0.11+
+- uv 0.11+，用于安装 P4Net 1.13.0、Scapy 等 Python 依赖
 - 内核支持非特权 user namespace（运行 `tests/run.sh` 时无需 root）
+
+在仓库根目录安装 Python 依赖。
+
+```bash
+uv sync --locked
+```
 
 ## 快速开始
 
@@ -99,23 +103,27 @@ bash tests/run.sh
    - 阈值内的紧随包：两跳都跳过插入，`count=0`；
    - 超出阈值后的下一个包：恢复完整插入，`count=2`。
 
-### 完整 Mininet 端到端测试
+### P4Net 五交换机端到端测试
 
+```bash
+sudo bash tests/run_p4net.sh
 ```
-sudo bash tests/run_mininet.sh
-```
 
-复用 `main.build_network()` 起 5 交换机直链（`h1 — s1 — s2 — s3 — s4 — s5 — h5`），跳过 CLI，从 `h1` 命名空间内 scapy 发包，读 `pcap/s5/s5-eth1_in.pcap`（sink 入向、剥离前）做断言。
-
-期望栈顺序为 `[(s4,4), (s3,3), (s2,2), (s1,1)]`。
+测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑和启动配置，从 `h1` 的 UDP socket 发包。测试检查 `s5` 入向抓包中的首包插入、阈值内跳过、超阈值恢复及单包条目上限，完整栈为 `[(4,4), (3,3), (2,2), (1,1)]`。测试还检查 `h5` 收到原始 UDP 载荷，以及控制器收到正确截断的遥测副本。
 
 ### 交互式启动整张网络
 
-```
-sudo /home/howard/p4dev-python-venv/bin/python main.py
+```bash
+sudo .venv/bin/python main.py
 ```
 
-会停在 `mininet>` 提示符下，可以 `h1 ping h5`、`pingall` 等。
+在 `p4net>` 中可用 `h1 cmd ip route` 查看主机路由，或用 `s5 table dump MyIngress.ipv4_lpm` 查看转发表。发送一条 IPv4/UDP 报文后，控制器会打印 Sink 上送的 INT 头和元数据。
+
+```text
+h1 cmd python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"TT-INT", ("10.0.5.5", 1234))'
+```
+
+使用 `exit` 关闭拓扑。交换机日志位于 `log/`，端口抓包位于 `pcap/`。
 
 ## 配置时间阈值与最大条数
 
@@ -126,11 +134,17 @@ const timestamp_t DEFAULT_TIME_THRESHOLD = 48w1_000_000;  // 1 s
 const bit<8>      DEFAULT_MAX_COUNT      = 8w16;
 ```
 
-运行时可通过 `simple_switch_CLI` 改写：
+在网络运行期间，可通过 BMv2 Thrift 改写流 0 的寄存器。五台交换机的 Thrift 端口为 `10001`~`10005`。以 `s1` 为例，先连接交换机。
 
+```bash
+simple_switch_CLI --thrift-port 10001
 ```
-register_write time_th 0 100000     # 100 ms 阈值（流 0）
-register_write max_cnt 0 8          # 单包最多 8 条元数据
+
+在 CLI 中将阈值设为 100 ms，单包上限设为 8 条。
+
+```text
+register_write time_th 0 100000
+register_write max_cnt 0 8
 ```
 
 ## 引用

@@ -50,10 +50,12 @@ class Switch:
     log_fp: object = field(default=None, repr=False)
 
     def start(self) -> None:
+        # 测试不订阅通知，在进程内绑定可避开系统上的默认 IPC 路径。
         cmd = [
             "simple_switch",
             "--device-id", str(self.device_id),
             "--thrift-port", str(self.thrift_port),
+            "--notifications-addr", "inproc://tt-int-notifications",
             "--log-file", self.log_path + ".bm",
             "--log-flush",
         ]
