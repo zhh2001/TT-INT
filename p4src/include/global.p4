@@ -64,7 +64,7 @@ bit<8> get_max_cnt(in flowId_t flow_num) {
     if (v == 0) {
         v = DEFAULT_MAX_COUNT;
     }
-    return v > MAX_INT_METADATA ? (bit<8>)MAX_INT_METADATA : v;
+    return v;
 }
 
 #endif  /* _GLOBAL_P4_ */

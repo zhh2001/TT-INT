@@ -7,6 +7,7 @@ from scapy.layers.inet import IP
 
 PROTO_INT = 0xFD
 PROTO_UDP = 0x11
+MAX_INT_METADATA = 255
 
 
 class IntMetadata(Packet):
@@ -20,12 +21,18 @@ class IntMetadata(Packet):
         return b"", s
 
 
+_metadata_field = PacketListField("metadata", [], IntMetadata, count_from=lambda p: p.count)
+# 支持字段级列表上限的 Scapy 版本默认只解析 100 条。
+if hasattr(_metadata_field, "max_count"):
+    _metadata_field.max_count = MAX_INT_METADATA
+
+
 class IntHeader(Packet):
     name = "IntHeader"
     fields_desc = [
         FieldLenField("count", 0, fmt="B", count_of="metadata"),
         ByteField("init_ttl", 0),
-        PacketListField("metadata", [], IntMetadata, count_from=lambda p: p.count),
+        _metadata_field,
     ]
 
 

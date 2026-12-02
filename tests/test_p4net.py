@@ -15,6 +15,7 @@ from scapy.utils import rdpcap
 from controllers.s5 import decode_report
 from int_proto import IntHeader, PROTO_INT, PROTO_UDP
 from main import FLOW_NUM, H1_IP, H5_IP, setup, topology
+from tests.test_basic import FULL_METADATA_STACK, build_int_packet
 
 TIME_THRESHOLD_US = 250_000
 SECOND_THRESHOLD_US = 1_000_000
@@ -26,6 +27,7 @@ PAYLOAD_SIZE = 32
 FULL_STACK = ((4, 4), (3, 3), (2, 2), (1, 1))
 CAPPED_STACK = ((2, 2), (1, 1))
 SECOND_STACK = ((4, 4), (2, 2), (1, 1))
+MAX_STACK = tuple(FULL_METADATA_STACK)
 EXPECTED_INGRESS = {
     1: (UNCONFIGURED_IP, None),
     2: (SECOND_IP, SECOND_STACK),
@@ -36,6 +38,7 @@ EXPECTED_INGRESS = {
     7: (H1_IP, FULL_STACK),
     8: (SECOND_IP, SECOND_STACK),
     9: (H1_IP, CAPPED_STACK),
+    10: (H1_IP, MAX_STACK),
 }
 
 UDP_RECEIVER = """
@@ -65,6 +68,15 @@ for spec in packets:
         sock.bind((src, 4321))
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ttl))
         sock.sendto(bytes([int(tag)]) * int(payload_size), (dst, 1234))
+"""
+
+FRAME_SENDER = """
+import socket
+import sys
+
+with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
+    sock.bind(("h1-eth0", 0))
+    sock.send(bytes.fromhex(sys.argv[1]))
 """
 
 TCP_SERVER = """
@@ -129,7 +141,7 @@ def _exchange_packets(net: Network) -> list[bytes]:
             )
             client.write_register("time_th", SECOND_FLOW_NUM, SECOND_THRESHOLD_US)
             client.write_register("max_cnt", SECOND_FLOW_NUM, len(SECOND_STACK))
-    _set_max_count(net, 16)
+    _set_max_count(net, 0)
 
     reports: Queue[bytes] = Queue()
     unregister = net.switch("s5").client.on_packet_in(
@@ -152,6 +164,12 @@ def _exchange_packets(net: Network) -> list[bytes]:
             time.sleep(SECOND_THRESHOLD_US / 1_000_000)
             _send(net, 8, 9)
             clones.extend(reports.get(timeout=5) for _ in range(2))
+
+            packet = build_int_packet(10, FULL_METADATA_STACK)
+            net.host("h1").exec(
+                [sys.executable, "-c", FRAME_SENDER, bytes(packet).hex()], timeout=5
+            )
+            clones.append(reports.get(timeout=5))
 
             stdout, _ = receiver.communicate(timeout=10)
             assert receiver.poll() == 0, stdout
@@ -227,7 +245,7 @@ def _check_clones(clones: list[bytes]) -> None:
         stack = _metadata_stack(report)
         # 克隆进入 egress 时，s5 可能再插入一条。达到上限的报文除外。
         upstream = stack[1:] if stack[:1] == ((5, 4),) else stack
-        if upstream in (CAPPED_STACK, SECOND_STACK):
+        if upstream in (CAPPED_STACK, SECOND_STACK, MAX_STACK):
             assert stack == upstream, stack
         upstream_stacks.append((report.underlayer.src, upstream))
     expected = Counter((source, stack) for source, stack in EXPECTED_INGRESS.values()

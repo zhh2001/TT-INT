@@ -8,7 +8,7 @@
 #include <core.p4>
 #include <v1model.p4>
 
-#define MAX_INT_METADATA 16
+#define MAX_INT_METADATA 255
 
 #define HEADER_LENGTH_ETHERNET 14
 #define HEADER_LENGTH_IPV4     20

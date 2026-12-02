@@ -74,7 +74,7 @@ control MyEgress(inout headers hdr,
             length = length + HEADER_LENGTH_ETHERNET;
             length = length + HEADER_LENGTH_IPV4;
             length = length + HEADER_LENGTH_INT;
-            length = length + (bit<32>)(METADATA_LENGTH_INT * hdr.int_header.count);
+            length = length + (bit<32>)METADATA_LENGTH_INT * (bit<32>)hdr.int_header.count;
             truncate(length);
         }
 #endif
