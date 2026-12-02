@@ -10,22 +10,22 @@ A Time-Threshold-Based Lightweight In-Band Network Telemetry Scheme for P4-Enabl
 
 ```
 .
-├── p4src/                 P4_16 数据平面
-│   ├── source.p4          INT 源节点入口（INT_NODE_TYPE=1）
-│   ├── transit.p4         INT 中转节点入口（INT_NODE_TYPE=2）
-│   ├── sink.p4            INT 汇聚节点入口（INT_NODE_TYPE=3）
-│   └── include/           parser / ingress / egress / deparser / 寄存器
-├── controllers/s5.py     配置克隆会话并接收 Sink 遥测副本
-├── int_proto.py           Scapy 侧的 INT 头和元数据定义
-├── tools/                 拓扑数据、收发辅助脚本
-├── main.py                P4Net 五交换机拓扑、启动入口和表项配置
+├── p4src/               P4_16 数据平面
+│   ├── source.p4        INT 源节点入口（INT_NODE_TYPE=1）
+│   ├── transit.p4       INT 中转节点入口（INT_NODE_TYPE=2）
+│   ├── sink.p4          INT 汇聚节点入口（INT_NODE_TYPE=3）
+│   └── include/         parser / ingress / egress / deparser / 寄存器
+├── controllers/s5.py    配置克隆会话并接收 Sink 遥测副本
+├── int_proto.py         Scapy 侧的 INT 头和元数据定义
+├── tools/               拓扑数据、收发辅助脚本
+├── main.py              P4Net 五交换机拓扑、启动入口和表项配置
 ├── tests/
-│   ├── run.sh             无 root 的 BMv2 功能测试
-│   ├── test_basic.py      两跳时间阈值测试
-│   ├── topo.py            unshare 命名空间内搭 veth + simple_switch
-│   ├── run_p4net.sh       五交换机端到端测试入口
-│   └── test_p4net.py      时间阈值、条目上限、UDP 交付和 Sink 上送测试
-└── pyproject.toml         uv 管理的 Python 依赖
+│   ├── run.sh           无 root 的 BMv2 功能测试
+│   ├── test_basic.py    两跳时间阈值测试
+│   ├── topo.py          unshare 命名空间内搭 veth + simple_switch
+│   ├── run_p4net.sh     五交换机端到端测试入口
+│   └── test_p4net.py    时间阈值、条目上限、UDP 交付和 Sink 上送测试
+└── pyproject.toml       uv 管理的 Python 依赖
 ```
 
 ## 数据平面要点
@@ -54,7 +54,7 @@ INT 元数据栈中每条记录：
 | `last_ts`    | 该流上次插入遥测元数据的时间戳           |
 | `max_cnt`    | 单包允许携带的最大遥测条目数             |
 
-`flow_id_table` 按 IPv4 源地址和目的地址查找 `flow_num`。
+`flow_id_table` 按 IPv4 源地址和目的地址查找 `flow_num`。Source 对已配置的流添加 INT 头，其余报文走普通转发。带 INT 头的报文只在流表命中的交换机上使用该流的遥测寄存器。
 
 `egress` 中的判定逻辑严格按论文 Algorithm 2：
 
@@ -67,7 +67,7 @@ if delta >= time_th[flow_num] && count < max_cnt[flow_num]:
     last_ts[flow_num] = ingress_global_timestamp
 ```
 
-Source 在 `ingress` 中添加 INT 头，并将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 从正常转发的报文中剥离 INT 信息并恢复 UDP 协议号，同时将截断至 INT 元数据末尾的副本通过 CPU 端口上送。
+Source 在添加 INT 头时将当时的 IPv4 TTL 保存为 `init_ttl`。Sink 从正常转发的报文中剥离 INT 信息并恢复 UDP 协议号，同时将截断至 INT 元数据末尾的副本通过 CPU 端口上送。副本沿用原报文的流索引，只有正常转发的报文会更新 `last_ts`。
 
 ## 环境依赖
 
@@ -109,7 +109,7 @@ bash tests/run.sh
 sudo bash tests/run_p4net.sh
 ```
 
-测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑和启动配置，从 `h1` 的 UDP socket 发包。测试检查 `s5` 入向抓包中的首包插入、阈值内跳过、超阈值恢复及单包条目上限，完整栈为 `[(4,4), (3,3), (2,2), (1,1)]`。测试还检查 `h5` 收到原始 UDP 载荷，以及控制器收到正确截断的遥测副本。
+测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑，从 `h1` 交错发送两条已配置流和一条未配置流。测试检查各流的首包插入、阈值内跳过、超阈值恢复和单包条目上限，并验证流表未命中的普通报文直接转发。测试还检查 `h5` 收到原始 UDP 载荷，以及控制器收到正确截断的遥测副本。
 
 ### 交互式启动整张网络
 

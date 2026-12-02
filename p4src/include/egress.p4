@@ -53,7 +53,7 @@ control MyEgress(inout headers hdr,
     }
 
     apply {
-        if (hdr.int_header.isValid()) {
+        if (hdr.int_header.isValid() && meta.flow_matched) {
             int_table.apply();
         }
 

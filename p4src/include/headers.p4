@@ -104,8 +104,13 @@ struct headers {
     int_metadata_t[MAX_INT_METADATA] int_metadata;
 }
 
+#define INT_FLOW_CLONE_FIELDS 1
+
 struct metadata {
+    @field_list(INT_FLOW_CLONE_FIELDS)
     flowId_t  flow_num;            // 当前数据包所属流的索引
+    @field_list(INT_FLOW_CLONE_FIELDS)
+    bool      flow_matched;        // 已通过流表取得有效索引
     bit<8>    int_metadata_count;  // parser 中递减的剩余条目数
 }
 
