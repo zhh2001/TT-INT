@@ -12,6 +12,7 @@ from p4net import Network
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.utils import rdpcap
 
+from controllers.flow_registration import FLOW_TABLE, FlowKey, FlowRegistrar
 from controllers.s5 import decode_report
 from int_proto import ETHERTYPE_IPV4, ETHERTYPE_TT_INT, IntHeader, PROTO_TCP, PROTO_UDP
 from main import H1_IP, H5_IP, TCP_FLOW_NUM, UDP_FLOW_NUM, setup, topology
@@ -21,8 +22,9 @@ TIME_THRESHOLD_US = 250_000
 SECOND_THRESHOLD_US = 1_000_000
 TCP_THRESHOLD_US = 1_000_000
 SECOND_IP = "10.0.1.2"
-SECOND_FLOW_NUM = 2
-UNCONFIGURED_IP = "10.0.1.3"
+NEW_FLOW_IP = "10.0.1.3"
+SECOND_UDP = FlowKey(SECOND_IP, H5_IP, PROTO_UDP)
+NEW_UDP = FlowKey(NEW_FLOW_IP, H5_IP, PROTO_UDP)
 INIT_TTL = 64
 PAYLOAD_SIZE = 32
 TCP_EARLY = b"tt-int tcp early\n"
@@ -33,7 +35,7 @@ CAPPED_STACK = ((2, 2), (1, 1))
 SECOND_STACK = ((4, 4), (2, 2), (1, 1))
 MAX_STACK = tuple(FULL_METADATA_STACK)
 EXPECTED_INGRESS = {
-    1: (UNCONFIGURED_IP, None),
+    1: (NEW_FLOW_IP, None),
     2: (SECOND_IP, SECOND_STACK),
     3: (H1_IP, FULL_STACK),
     4: (SECOND_IP, ()),
@@ -43,9 +45,10 @@ EXPECTED_INGRESS = {
     8: (SECOND_IP, SECOND_STACK),
     9: (H1_IP, CAPPED_STACK),
     10: (H1_IP, MAX_STACK),
+    11: (NEW_FLOW_IP, FULL_STACK),
 }
-# 流 2 的首包已达条目上限，s5 在下一包才有空间插入。
-SINK_INSERTION_TAGS = {3, 4, 7}
+# 第二条 UDP 流的首包已达条目上限，s5 在下一包才有空间插入
+SINK_INSERTION_TAGS = {3, 4, 7, 11}
 
 UDP_RECEIVER = """
 import socket
@@ -136,26 +139,41 @@ def _send(net: Network, *tags: int) -> None:
     ], timeout=5)
 
 
-def _exchange_packets(net: Network) -> list[bytes]:
-    for address in (SECOND_IP, UNCONFIGURED_IP):
+def _flow_number(switch, key: FlowKey) -> int | None:
+    match = key.match()
+    for entry in switch.client.list_table_entries(FLOW_TABLE):
+        actual = {field: int.from_bytes(value, "big") for field, value in entry["match"].items()}
+        if actual == match:
+            return int.from_bytes(entry["params"]["flow_num"], "big")
+    return None
+
+
+def _wait_for_registration(net: Network, key: FlowKey) -> int:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        flow_num = _flow_number(net.switch("s1"), key)
+        if flow_num is not None:
+            assert all(_flow_number(sw, key) == flow_num for sw in net.switches.values())
+            return flow_num
+        time.sleep(0.02)
+    raise AssertionError(f"新流 {key} 未在 Source 注册")
+
+
+def _exchange_packets(net: Network, registrar: FlowRegistrar) -> list[bytes]:
+    for address in (SECOND_IP, NEW_FLOW_IP):
         net.host("h1").exec(["ip", "addr", "add", f"{address}/24", "dev", "h1-eth0"])
+    second_flow_num = registrar.register(SECOND_UDP)
+    assert second_flow_num is not None
+    # 保留 s3 作为已封装流在中转交换机上未命中的测试场景
+    net.switch("s3").client.delete_table_entry(FLOW_TABLE, SECOND_UDP.match())
+    assert _flow_number(net.switch("s1"), NEW_UDP) is None
+
     for name, switch in net.switches.items():
         client = switch.client
         client.write_register("time_th", UDP_FLOW_NUM, TIME_THRESHOLD_US)
-        # s3 没有第二条 UDP 流的表项，带 INT 的报文应直接继续转发
         if name != "s3":
-            client.insert_table_entry(
-                "MyIngress.flow_id_table",
-                {
-                    "hdr.ipv4.srcAddr": SECOND_IP,
-                    "hdr.ipv4.dstAddr": H5_IP,
-                    "hdr.ipv4.protocol": PROTO_UDP,
-                },
-                "MyIngress.set_flow_num",
-                {"flow_num": SECOND_FLOW_NUM},
-            )
-            client.write_register("time_th", SECOND_FLOW_NUM, SECOND_THRESHOLD_US)
-            client.write_register("max_cnt", SECOND_FLOW_NUM, len(SECOND_STACK))
+            client.write_register("time_th", second_flow_num, SECOND_THRESHOLD_US)
+            client.write_register("max_cnt", second_flow_num, len(SECOND_STACK))
     _set_max_count(net, 0)
 
     reports: Queue[bytes] = Queue()
@@ -184,6 +202,11 @@ def _exchange_packets(net: Network) -> list[bytes]:
             net.host("h1").exec(
                 [sys.executable, "-c", FRAME_SENDER, bytes(packet).hex()], timeout=5
             )
+            clones.append(reports.get(timeout=5))
+
+            new_flow_num = _wait_for_registration(net, NEW_UDP)
+            assert new_flow_num not in (UDP_FLOW_NUM, TCP_FLOW_NUM, second_flow_num)
+            _send(net, 11)
             clones.append(reports.get(timeout=5))
 
             stdout, _ = receiver.communicate(timeout=10)
@@ -324,11 +347,12 @@ def run() -> None:
         root = Path(directory)
         pcap = root / "pcap"
         with Network(topology, log_dir=root / "log", pcap_dir=pcap) as net:
-            setup(net)
-            clones = _exchange_packets(net)
+            registrar = setup(net)
+            clones = _exchange_packets(net, registrar)
             pings = net.pingall(count=1, timeout=2)
             assert pings == {("h1", "h5"): True, ("h5", "h1"): True}, pings
             _exchange_tcp(net)
+            assert _flow_number(net.switch("s1"), FlowKey(H5_IP, H1_IP, PROTO_TCP)) is None
 
         ingress = rdpcap(str(pcap / "s5-eth1_in.pcap"))
         egress = rdpcap(str(pcap / "s5-eth2_out.pcap"))
@@ -337,7 +361,7 @@ def run() -> None:
         _check_clones(clones)
         _check_tcp_wire(_packets_to_h5(ingress, PROTO_TCP), _packets_to_h5(egress, PROTO_TCP))
 
-    print("[PASS] P4Net 端到端：TCP/UDP 遥测、Sink 上送和 ICMP 转发")
+    print("[PASS] P4Net 端到端：新流注册、TCP/UDP 遥测、Sink 上送和 ICMP 转发")
 
 
 if __name__ == "__main__":

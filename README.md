@@ -10,22 +10,23 @@ A Time-Threshold-Based Lightweight In-Band Network Telemetry Scheme for P4-Enabl
 
 ```
 .
-├── p4src/               P4_16 数据平面
-│   ├── source.p4        INT 源节点入口（INT_NODE_TYPE=1）
-│   ├── transit.p4       INT 中转节点入口（INT_NODE_TYPE=2）
-│   ├── sink.p4          INT 汇聚节点入口（INT_NODE_TYPE=3）
-│   └── include/         parser / ingress / egress / deparser / 寄存器
-├── controllers/s5.py    配置克隆会话并接收 Sink 遥测副本
-├── int_proto.py         Scapy 侧的 INT 头和元数据定义
-├── tools/               拓扑数据、收发辅助脚本
-├── main.py              P4Net 五交换机拓扑、启动入口和表项配置
+├── p4src/                         P4_16 数据平面
+│   ├── source.p4                  INT 源节点入口（INT_NODE_TYPE=1）
+│   ├── transit.p4                 INT 中转节点入口（INT_NODE_TYPE=2）
+│   ├── sink.p4                    INT 汇聚节点入口（INT_NODE_TYPE=3）
+│   └── include/                   parser / ingress / egress / deparser / 寄存器
+├── controllers/                   Source 新流注册、Sink 遥测上送和克隆会话配置
+├── int_proto.py                   Scapy 侧的 INT 头和元数据定义
+├── tools/                         拓扑数据、收发辅助脚本
+├── main.py                        P4Net 五交换机拓扑、启动入口和表项配置
 ├── tests/
-│   ├── run.sh           无 root 的 BMv2 功能测试
-│   ├── test_basic.py    两跳时间阈值测试
-│   ├── topo.py          unshare 命名空间内搭 veth + simple_switch
-│   ├── run_p4net.sh     五交换机端到端测试入口
-│   └── test_p4net.py    TCP/UDP 遥测、Sink 上送与 ICMP 转发测试
-└── pyproject.toml       uv 管理的 Python 依赖
+│   ├── run.sh                     无 root 的 BMv2 功能测试
+│   ├── test_basic.py              两跳时间阈值测试
+│   ├── topo.py                    unshare 命名空间内搭 veth + simple_switch
+│   ├── run_p4net.sh               五交换机端到端测试入口
+│   ├── test_flow_registration.py  新流分配、容量和重试测试
+│   └── test_p4net.py              TCP/UDP 遥测、Sink 上送与 ICMP 转发测试
+└── pyproject.toml                 uv 管理的 Python 依赖
 ```
 
 ## 数据平面要点
@@ -55,6 +56,10 @@ INT 元数据栈中每条记录：
 | `max_cnt`    | 单包允许携带的最大遥测条目数             |
 
 `flow_id_table` 按 IPv4 源地址、目的地址和协议号查找 `flow_num`。Source 为命中流表的 TCP/UDP 报文添加 INT 头，两种协议使用不同的寄存器索引。其余普通 IPv4 报文按原协议转发。带 INT 头的报文只在流表命中的交换机上继续插入遥测。
+
+Source 发现从主机侧进入 INT 域的 TCP/UDP 新流时，通过 PacketIn 上报流键。上送的副本只保留以太网和 IPv4 基本头。控制器为该流分配唯一索引，先配置 Sink 和中转交换机，最后配置 Source。注册完成后的报文开始携带 INT，等待期间的原报文照常转发。
+
+同一流的重复上报沿用同一索引。下发失败时，该流后续上报从未确认的交换机继续。当前运行期间最多登记 1024 条流，包含启动时预配置的两条流。槽位用满后，新流走普通转发。
 
 本仓库采用本地实验 EtherType `0x88B5` 标记 INT 域内帧。IPv4 `Protocol` 保留原值，论文图 2 中的两字节 INT 头紧接 IPv4 头。域内交换机按以下布局解析报文。 [RFC 9542](https://www.rfc-editor.org/rfc/rfc9542.html#section-3)
 
@@ -117,9 +122,15 @@ bash tests/run.sh
 sudo bash tests/run_p4net.sh
 ```
 
-测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑，从 `h1` 交错发送两条已配置 UDP 流和一条未配置流。测试检查各流的首包插入、阈值内跳过、超阈值恢复和单包条目上限，并验证满 255 条时 Sink 能完整上送元数据和交付原始 UDP 载荷。
+测试复用 `main.py` 中的 `h1 — s1 — s2 — s3 — s4 — s5 — h5` 拓扑，从 `h1` 交错发送已配置的 UDP 流和一条新流。测试验证新流首包普通转发，五台交换机完成注册后开始携带 INT。测试还检查阈值内跳过、超阈值恢复，以及满 255 条时 Sink 能完整上送元数据和交付原始 UDP 载荷。
 
 同一地址对的 TCP 回显测试检查阈值内外的遥测插入、Sink 剥离前后的 TCP 段内容，以及 TCP/UDP 寄存器的独立性。测试还核对副本中的末跳编号和采样次数，并检查双向 ICMP 连通。
+
+运行以下命令可单独验证重复上报、索引用满和下发重试。
+
+```bash
+.venv/bin/python -m pytest -q tests/test_flow_registration.py
+```
 
 ### 交互式启动整张网络
 
@@ -146,7 +157,7 @@ const bit<8>      DEFAULT_MAX_COUNT      = MAX_INT_METADATA;
 
 元数据栈容量按论文 Algorithm 2 设为 255 条。本仓库用 `max_cnt=0` 表示未配置上限，此时使用默认值 255。也可显式配置为 1~255。
 
-在网络运行期间，可通过 BMv2 Thrift 改写 UDP 流 0 或 TCP 流 1 的寄存器。五台交换机的 Thrift 端口为 `10001`~`10005`。以 `s1` 的 UDP 流为例，先连接交换机。
+在 `p4net>` 中运行 `s1 table dump MyIngress.flow_id_table`，可查看每条已注册流的 `flow_num`。使用该索引通过 BMv2 Thrift 改写寄存器。五台交换机的 Thrift 端口为 `10001`~`10005`。以 `s1` 预配置的 UDP 流 0 为例，先连接交换机。
 
 ```bash
 simple_switch_CLI --thrift-port 10001

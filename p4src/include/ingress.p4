@@ -58,15 +58,22 @@ control MyIngress(inout headers hdr,
         const default_action = NoAction();
     }
 
+#if INT_NODE_TYPE == INT_SOURCE_NODE
+    const egressSpec_t SOURCE_HOST_PORT = 1;
+    const egressSpec_t SOURCE_DOMAIN_PORT = 2;
+    const bit<32> FLOW_DISCOVERY_SESSION = 101;
+#endif
+
     apply {
         meta.flow_matched = false;
         if (hdr.ipv4.isValid()) {
             meta.ingress_timestamp = standard_metadata.ingress_global_timestamp;
 #if INT_NODE_TYPE == INT_SOURCE_NODE
+            bool eligible_for_int = hdr.ethernet.etherType == TYPE_IPV4
+                && (hdr.ipv4.protocol == PROTO_TCP || hdr.ipv4.protocol == PROTO_UDP);
             flow_id_table.apply();
             // 为命中流表的 TCP/UDP 报文添加 INT 头，并保存减 TTL 前的值
-            if (meta.flow_matched && hdr.ethernet.etherType == TYPE_IPV4
-                    && (hdr.ipv4.protocol == PROTO_TCP || hdr.ipv4.protocol == PROTO_UDP)) {
+            if (eligible_for_int && meta.flow_matched) {
                 hdr.int_header.setValid();
                 hdr.int_header.count    = 0;
                 hdr.int_header.init_ttl = hdr.ipv4.ttl;
@@ -79,6 +86,14 @@ control MyIngress(inout headers hdr,
             }
 #endif
             ipv4_lpm.apply();
+#if INT_NODE_TYPE == INT_SOURCE_NODE
+            // 只上报从主机侧进入 INT 域的流表未命中报文
+            if (eligible_for_int && !meta.flow_matched
+                    && standard_metadata.ingress_port == SOURCE_HOST_PORT
+                    && standard_metadata.egress_spec == SOURCE_DOMAIN_PORT) {
+                clone(CloneType.I2E, FLOW_DISCOVERY_SESSION);
+            }
+#endif
         }
 
 #if INT_NODE_TYPE == INT_SINK_NODE

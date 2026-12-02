@@ -1,4 +1,4 @@
-"""五交换机 TT-INT 拓扑与启动配置。"""
+"""五交换机 TT-INT 拓扑与启动配置"""
 
 import sys
 from ipaddress import IPv4Interface
@@ -7,7 +7,9 @@ from pathlib import Path
 from p4net import Network
 from p4net.topo import Topology
 
-from controllers.s5 import CPU_PORT, setup_sink
+from controllers.flow_registration import FLOW_DISCOVERY_SESSION, FlowKey, FlowRegistrar
+from controllers.mirroring import CPU_PORT, configure_cpu_mirror
+from controllers.s5 import setup_sink
 from int_proto import PROTO_TCP, PROTO_UDP
 
 ROOT = Path(__file__).resolve().parent
@@ -35,7 +37,7 @@ def build_topology() -> Topology:
             device_id=number,
             grpc_port=50000 + number,
             thrift_port=10000 + number,
-            cpu_port=CPU_PORT if role == "sink" else None,
+            cpu_port=CPU_PORT if role in ("source", "sink") else None,
         )
 
     topo.add_link(
@@ -59,7 +61,7 @@ def build_topology() -> Topology:
 topology = build_topology()
 
 
-def setup(net: Network) -> None:
+def setup(net: Network) -> FlowRegistrar:
     for name, gateway in HOST_GATEWAYS.items():
         (_, local, peer), = net.topology.neighbors_of(name)
         net.host(name).exec([
@@ -85,19 +87,15 @@ def setup(net: Network) -> None:
                 "MyIngress.ipv4_forward",
                 {"dstAddr": peer.mac, "port": port},
             )
-        for protocol, flow_num in ((PROTO_UDP, UDP_FLOW_NUM), (PROTO_TCP, TCP_FLOW_NUM)):
-            client.insert_table_entry(
-                "MyIngress.flow_id_table",
-                {
-                    "hdr.ipv4.srcAddr": H1_IP,
-                    "hdr.ipv4.dstAddr": H5_IP,
-                    "hdr.ipv4.protocol": protocol,
-                },
-                "MyIngress.set_flow_num",
-                {"flow_num": flow_num},
-            )
-
     setup_sink(net.switch("s5"))
+    source = net.switch("s1")
+    capacity = source.client.index.register_by_name("last_ts").size
+    registrar = FlowRegistrar([switch.client for switch in net.switches.values()], capacity)
+    for protocol in (PROTO_UDP, PROTO_TCP):
+        registrar.register(FlowKey(H1_IP, H5_IP, protocol))
+    source.client.on_packet_in(registrar.handle_packet_in)
+    configure_cpu_mirror(source, FLOW_DISCOVERY_SESSION)
+    return registrar
 
 
 if __name__ == "__main__":

@@ -81,6 +81,12 @@ control MyEgress(inout headers hdr,
             }
 #endif
         }
+#if INT_NODE_TYPE == INT_SOURCE_NODE
+        if (standard_metadata.instance_type == 1) {
+            // 新流上报只需从 IPv4 头读取流键
+            truncate(HEADER_LENGTH_ETHERNET + HEADER_LENGTH_IPV4);
+        }
+#endif
     }
 }
 
